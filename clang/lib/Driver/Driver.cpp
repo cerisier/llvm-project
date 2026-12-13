@@ -6716,10 +6716,68 @@ llvm::StringRef clang::driver::getDriverMode(StringRef ProgName,
 
 bool driver::IsClangCL(StringRef DriverMode) { return DriverMode == "cl"; }
 
+// Keep track of file boundaries until nested @files have been expanded.
+// Compare by address so an empty quoted argument remains a valid operand.
+static const char CLResponseFileBoundary[] = "";
+
+static bool isCLArgument(const char *Arg) {
+  return Arg && Arg != CLResponseFileBoundary;
+}
+
+template <llvm::cl::TokenizerCallback Tokenize>
+static void tokenizeCLResponseFile(StringRef Source, llvm::StringSaver &Saver,
+                                   SmallVectorImpl<const char *> &Args,
+                                   bool MarkEOLs) {
+  if (MarkEOLs)
+    Args.push_back(CLResponseFileBoundary);
+  Tokenize(Source, Saver, Args, MarkEOLs);
+  if (MarkEOLs)
+    Args.push_back(CLResponseFileBoundary);
+}
+
+// Parse the whole line since /link or -- can consume an apparent option.
+static bool needsCLArgument(ArrayRef<const char *> Line) {
+  if (Line.empty() || (Line.back()[0] != '-' && Line.back()[0] != '/'))
+    return false;
+
+  InputArgList Args(Line.begin(), Line.end());
+  for (unsigned I = 0; I < Line.size();) {
+    if (!*Line[I])
+      ++I;
+    else if (!getDriverOptTable().ParseOneArg(
+                 Args, I, llvm::opt::Visibility(options::CLOption)))
+      return true;
+  }
+  return false;
+}
+
+static void joinCLArguments(SmallVectorImpl<const char *> &Args,
+                            ArrayRef<const char *> CLArgs) {
+  SmallVector<const char *, 16> Line(CLArgs);
+  for (size_t I = 1; I + 1 < Args.size(); ++I) {
+    if (Args[I] == CLResponseFileBoundary)
+      continue;
+    if (Args[I]) {
+      Line.push_back(Args[I]);
+      continue;
+    }
+
+    // Drop a newline only between arguments from the same file.
+    if (isCLArgument(Args[I - 1]) && isCLArgument(Args[I + 1]) &&
+        needsCLArgument(Line)) {
+      Args[I] = CLResponseFileBoundary;
+      ++I; // The operand belongs to this line, even if it looks like an option.
+    }
+    Line.clear();
+  }
+  llvm::erase(Args, CLResponseFileBoundary);
+}
+
 llvm::Error driver::expandResponseFiles(SmallVectorImpl<const char *> &Args,
                                         bool ClangCLMode,
                                         llvm::BumpPtrAllocator &Alloc,
-                                        llvm::vfs::FileSystem *FS) {
+                                        llvm::vfs::FileSystem *FS,
+                                        ArrayRef<const char *> CLArgs) {
   // Parse response files using the GNU syntax, unless we're in CL mode. There
   // are two ways to put clang in CL compatibility mode: ProgName is either
   // clang-cl or cl, or --driver-mode=cl is on the command line. The normal
@@ -6735,16 +6793,14 @@ llvm::Error driver::expandResponseFiles(SmallVectorImpl<const char *> &Args,
       RSPQuoting = Windows;
   }
 
-  // Determines whether we want nullptr markers in Args to indicate response
-  // files end-of-lines. We only use this for the /LINK driver argument with
-  // clang-cl.exe on Windows.
+  // In CL mode /link and -- consume arguments until the end of the line.
   bool MarkEOLs = ClangCLMode;
 
   llvm::cl::TokenizerCallback Tokenizer;
   if (RSPQuoting == Windows || (RSPQuoting == Default && ClangCLMode))
-    Tokenizer = &llvm::cl::TokenizeWindowsCommandLine;
+    Tokenizer = tokenizeCLResponseFile<llvm::cl::TokenizeWindowsCommandLine>;
   else
-    Tokenizer = &llvm::cl::TokenizeGNUCommandLine;
+    Tokenizer = tokenizeCLResponseFile<llvm::cl::TokenizeGNUCommandLine>;
 
   if (MarkEOLs && Args.size() > 1 && StringRef(Args[1]).starts_with("-cc1"))
     MarkEOLs = false;
@@ -6755,16 +6811,15 @@ llvm::Error driver::expandResponseFiles(SmallVectorImpl<const char *> &Args,
   if (llvm::Error Err = ECtx.expandResponseFiles(Args))
     return Err;
 
+  if (!MarkEOLs || !llvm::is_contained(Args, CLResponseFileBoundary))
+    return llvm::Error::success();
+
   // If -cc1 came from a response file, remove the EOL sentinels.
-  auto FirstArg = llvm::find_if(llvm::drop_begin(Args),
-                                [](const char *A) { return A != nullptr; });
-  if (FirstArg != Args.end() && StringRef(*FirstArg).starts_with("-cc1")) {
-    // If -cc1 came from a response file, remove the EOL sentinels.
-    if (MarkEOLs) {
-      auto newEnd = std::remove(Args.begin(), Args.end(), nullptr);
-      Args.resize(newEnd - Args.begin());
-    }
-  }
+  auto FirstArg = llvm::find_if(llvm::drop_begin(Args), isCLArgument);
+  if (FirstArg != Args.end() && StringRef(*FirstArg).starts_with("-cc1"))
+    llvm::erase_if(Args, [](const char *A) { return !isCLArgument(A); });
+  else
+    joinCLArguments(Args, CLArgs);
 
   return llvm::Error::success();
 }

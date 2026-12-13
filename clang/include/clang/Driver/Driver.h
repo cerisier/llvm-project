@@ -841,9 +841,11 @@ bool IsClangCL(StringRef DriverMode);
 /// \param ClangCLMode Whether clang is in CL mode.
 /// \param Alloc Allocator for new arguments.
 /// \param FS Filesystem to use when expanding files.
+/// \param CLArgs Arguments from CL that precede the first response file line.
 llvm::Error expandResponseFiles(SmallVectorImpl<const char *> &Args,
                                 bool ClangCLMode, llvm::BumpPtrAllocator &Alloc,
-                                llvm::vfs::FileSystem *FS = nullptr);
+                                llvm::vfs::FileSystem *FS = nullptr,
+                                ArrayRef<const char *> CLArgs = {});
 
 /// Apply a space separated list of edits to the input argument lists.
 /// See applyOneOverrideOption.

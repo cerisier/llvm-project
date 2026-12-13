@@ -262,7 +262,13 @@ int clang_main(int Argc, char **Argv, const llvm::ToolContext &ToolContext) {
 
   auto VFS = llvm::vfs::getRealFileSystem();
 
-  if (llvm::Error Err = expandResponseFiles(Args, ClangCLMode, A, VFS.get())) {
+  SmallVector<const char *, 8> PrependedOpts;
+  if (ClangCLMode)
+    if (auto CL = llvm::sys::Process::GetEnv("CL"))
+      getCLEnvVarOptions(*CL, Saver, PrependedOpts);
+
+  if (llvm::Error Err =
+          expandResponseFiles(Args, ClangCLMode, A, VFS.get(), PrependedOpts)) {
     llvm::errs() << toString(std::move(Err)) << '\n';
     return 1;
   }
@@ -293,15 +299,7 @@ int clang_main(int Argc, char **Argv, const llvm::ToolContext &ToolContext) {
   // Handle CL and _CL_ which permits additional command line options to be
   // prepended or appended.
   if (ClangCLMode) {
-    // Arguments in "CL" are prepended.
-    std::optional<std::string> OptCL = llvm::sys::Process::GetEnv("CL");
-    if (OptCL) {
-      SmallVector<const char *, 8> PrependedOpts;
-      getCLEnvVarOptions(*OptCL, Saver, PrependedOpts);
-
-      // Insert right after the program name to prepend to the argument list.
-      Args.insert(Args.begin() + 1, PrependedOpts.begin(), PrependedOpts.end());
-    }
+    Args.insert(Args.begin() + 1, PrependedOpts.begin(), PrependedOpts.end());
     // Arguments in "_CL_" are appended.
     std::optional<std::string> Opt_CL_ = llvm::sys::Process::GetEnv("_CL_");
     if (Opt_CL_) {

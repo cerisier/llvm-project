@@ -569,7 +569,8 @@ InputArgList OptTable::internalParseArgs(
 
     // Check for missing argument error.
     if (!A) {
-      assert(Index >= End && "Unexpected parser error.");
+      assert((Index >= End || !Args.getArgString(Index - 1)) &&
+             "Expected end of input or end of response file line.");
       assert(Index - Prev - 1 && "No missing arguments!");
       MissingArgIndex = Prev;
       MissingArgCount = Index - Prev - 1;
