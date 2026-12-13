@@ -418,6 +418,12 @@ public:
                        0) == 0;
   }
 
+  /// A response file line ending that an option taking one separate value
+  /// may cross. Like nullptr, it terminates options consuming the line.
+  /// Compare by address to distinguish it from an empty argument.
+  static const char SoftEOL[];
+  static bool isEOL(const char *Arg) { return !Arg || Arg == SoftEOL; }
+
   /// Parse a single argument; returning the new argument and
   /// updating Index.
   ///

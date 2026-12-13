@@ -266,6 +266,18 @@ TEST(OptTableTest, DoNotIgnoreCase) {
   EXPECT_FALSE(AL.hasArg(OPT_B));
 }
 
+TEST(OptTableTest, ResponseFileEOL) {
+  TestOptTable T;
+  unsigned MAI, MAC;
+  const char *MyArgs[] = {"-Gfoo", OptTable::SoftEOL, "bar",
+                          "-C",    nullptr,           "other"};
+  InputArgList AL = T.ParseArgs(MyArgs, MAI, MAC);
+  EXPECT_EQ(AL.getAllArgValues(OPT_G),
+            (std::vector<std::string>{"foo", "bar"}));
+  EXPECT_EQ(3u, MAI);
+  EXPECT_EQ(1u, MAC);
+}
+
 TEST(OptTableTest, SlurpEmpty) {
   TestOptTable T;
   unsigned MAI, MAC;

@@ -159,14 +159,7 @@ std::unique_ptr<Arg> Option::acceptInternal(const ArgList &Args,
     // Matches iff this is an exact match.
     if (SpellingSize != ArgStringSize)
       return nullptr;
-
-    Index += 2;
-    if (Index > Args.getNumInputArgStrings() ||
-        Args.getArgString(Index - 1) == nullptr)
-      return nullptr;
-
-    return std::make_unique<Arg>(*this, CurArg, Index - 2,
-                                 Args.getArgString(Index - 1));
+    break;
   case MultiArgClass: {
     // Matches iff this is an exact match.
     if (SpellingSize != ArgStringSize)
@@ -188,33 +181,17 @@ std::unique_ptr<Arg> Option::acceptInternal(const ArgList &Args,
       const char *Value = Args.getArgString(Index) + SpellingSize;
       return std::make_unique<Arg>(*this, CurArg, Index++, Value);
     }
-
-    // Otherwise it must be separate.
-    Index += 2;
-    if (Index > Args.getNumInputArgStrings() ||
-        Args.getArgString(Index - 1) == nullptr)
-      return nullptr;
-
-    return std::make_unique<Arg>(*this, CurArg, Index - 2,
-                                 Args.getArgString(Index - 1));
+    break;
   }
   case JoinedAndSeparateClass:
-    // Always matches.
-    Index += 2;
-    if (Index > Args.getNumInputArgStrings() ||
-        Args.getArgString(Index - 1) == nullptr)
-      return nullptr;
-
-    return std::make_unique<Arg>(*this, CurArg, Index - 2,
-                                 Args.getArgString(Index - 2) + SpellingSize,
-                                 Args.getArgString(Index - 1));
+    break;
   case RemainingArgsClass: {
     // Matches iff this is an exact match.
     if (SpellingSize != ArgStringSize)
       return nullptr;
     auto A = std::make_unique<Arg>(*this, CurArg, Index++);
     while (Index < Args.getNumInputArgStrings() &&
-           Args.getArgString(Index) != nullptr)
+           !OptTable::isEOL(Args.getArgString(Index)))
       A->getValues().push_back(Args.getArgString(Index++));
     return A;
   }
@@ -227,13 +204,7 @@ std::unique_ptr<Arg> Option::acceptInternal(const ArgList &Args,
       return nullptr;
     if (getKind() == FlagOrEqClass)
       return std::make_unique<Arg>(*this, CurArg, Index++);
-
-    Index += 2;
-    if (Index > Args.getNumInputArgStrings() ||
-        Args.getArgString(Index - 1) == nullptr)
-      return nullptr;
-    return std::make_unique<Arg>(*this, CurArg, Index - 2,
-                                 Args.getArgString(Index - 1));
+    break;
   }
   case RemainingArgsJoinedClass: {
     auto A = std::make_unique<Arg>(*this, CurArg, Index);
@@ -243,7 +214,7 @@ std::unique_ptr<Arg> Option::acceptInternal(const ArgList &Args,
     }
     Index++;
     while (Index < Args.getNumInputArgStrings() &&
-           Args.getArgString(Index) != nullptr)
+           !OptTable::isEOL(Args.getArgString(Index)))
       A->getValues().push_back(Args.getArgString(Index++));
     return A;
   }
@@ -251,6 +222,26 @@ std::unique_ptr<Arg> Option::acceptInternal(const ArgList &Args,
   default:
     llvm_unreachable("Invalid option kind!");
   }
+
+  // All remaining cases require one separate value.
+  unsigned Start = Index;
+  unsigned End = Args.getNumInputArgStrings();
+  Index += 2;
+  if (Index > End)
+    return nullptr;
+  const char *Value = Args.getArgString(Index - 1);
+  if (!Value)
+    return nullptr;
+  if (Value == OptTable::SoftEOL) {
+    if (Index == End || OptTable::isEOL(Args.getArgString(Index)))
+      return nullptr;
+    Value = Args.getArgString(Index++);
+  }
+
+  if (getKind() == JoinedAndSeparateClass)
+    return std::make_unique<Arg>(
+        *this, CurArg, Start, Args.getArgString(Start) + SpellingSize, Value);
+  return std::make_unique<Arg>(*this, CurArg, Start, Value);
 }
 
 std::unique_ptr<Arg> Option::accept(const ArgList &Args, StringRef CurArg,

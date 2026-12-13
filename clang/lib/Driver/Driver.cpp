@@ -6716,6 +6716,25 @@ llvm::StringRef clang::driver::getDriverMode(StringRef ProgName,
 
 bool driver::IsClangCL(StringRef DriverMode) { return DriverMode == "cl"; }
 
+// Keep track of file boundaries until nested @files have been expanded.
+// Compare by address so an empty quoted argument remains a valid operand.
+static const char CLResponseFileBoundary[] = "";
+
+static bool isCLArgument(const char *Arg) {
+  return Arg && Arg != CLResponseFileBoundary;
+}
+
+template <llvm::cl::TokenizerCallback Tokenize>
+static void tokenizeCLResponseFile(StringRef Source, llvm::StringSaver &Saver,
+                                   SmallVectorImpl<const char *> &Args,
+                                   bool MarkEOLs) {
+  if (MarkEOLs)
+    Args.push_back(CLResponseFileBoundary);
+  Tokenize(Source, Saver, Args, MarkEOLs);
+  if (MarkEOLs)
+    Args.push_back(CLResponseFileBoundary);
+}
+
 llvm::Error driver::expandResponseFiles(SmallVectorImpl<const char *> &Args,
                                         bool ClangCLMode,
                                         llvm::BumpPtrAllocator &Alloc,
@@ -6735,16 +6754,14 @@ llvm::Error driver::expandResponseFiles(SmallVectorImpl<const char *> &Args,
       RSPQuoting = Windows;
   }
 
-  // Determines whether we want nullptr markers in Args to indicate response
-  // files end-of-lines. We only use this for the /LINK driver argument with
-  // clang-cl.exe on Windows.
+  // In CL mode /link and -- consume arguments until the end of the line.
   bool MarkEOLs = ClangCLMode;
 
   llvm::cl::TokenizerCallback Tokenizer;
   if (RSPQuoting == Windows || (RSPQuoting == Default && ClangCLMode))
-    Tokenizer = &llvm::cl::TokenizeWindowsCommandLine;
+    Tokenizer = tokenizeCLResponseFile<llvm::cl::TokenizeWindowsCommandLine>;
   else
-    Tokenizer = &llvm::cl::TokenizeGNUCommandLine;
+    Tokenizer = tokenizeCLResponseFile<llvm::cl::TokenizeGNUCommandLine>;
 
   if (MarkEOLs && Args.size() > 1 && StringRef(Args[1]).starts_with("-cc1"))
     MarkEOLs = false;
@@ -6755,16 +6772,21 @@ llvm::Error driver::expandResponseFiles(SmallVectorImpl<const char *> &Args,
   if (llvm::Error Err = ECtx.expandResponseFiles(Args))
     return Err;
 
+  if (!MarkEOLs || !llvm::is_contained(Args, CLResponseFileBoundary))
+    return llvm::Error::success();
+
   // If -cc1 came from a response file, remove the EOL sentinels.
-  auto FirstArg = llvm::find_if(llvm::drop_begin(Args),
-                                [](const char *A) { return A != nullptr; });
+  auto FirstArg = llvm::find_if(llvm::drop_begin(Args), isCLArgument);
   if (FirstArg != Args.end() && StringRef(*FirstArg).starts_with("-cc1")) {
-    // If -cc1 came from a response file, remove the EOL sentinels.
-    if (MarkEOLs) {
-      auto newEnd = std::remove(Args.begin(), Args.end(), nullptr);
-      Args.resize(newEnd - Args.begin());
-    }
+    llvm::erase_if(Args, [](const char *A) { return !isCLArgument(A); });
+    return llvm::Error::success();
   }
+
+  // A required value can cross a newline only within the same file.
+  for (size_t I = 1; I + 1 < Args.size(); ++I)
+    if (!Args[I] && isCLArgument(Args[I - 1]) && isCLArgument(Args[I + 1]))
+      Args[I] = OptTable::SoftEOL;
+  llvm::erase(Args, CLResponseFileBoundary);
 
   return llvm::Error::success();
 }
@@ -6823,7 +6845,7 @@ static void applyOneOverrideOption(raw_ostream &OS,
 
     for (unsigned i = 1, e = Args.size(); i != e; ++i) {
       // Ignore end-of-line response file markers
-      if (Args[i] == nullptr)
+      if (OptTable::isEOL(Args[i]))
         continue;
       std::string Repl = llvm::Regex(MatchPattern).sub(ReplPattern, Args[i]);
 
