@@ -62,9 +62,14 @@ endif()
 # Check libraries
 if(FUCHSIA)
   set(LIBUNWIND_HAS_DL_LIB NO)
-  set(LIBUNWIND_HAS_PTHREAD_LIB NO)
 else()
   check_library_exists(dl dladdr "" LIBUNWIND_HAS_DL_LIB)
+endif()
+
+# On Linux, ARM EHABI doesn't use the DWARF frame cache or its pthread lock.
+if(FUCHSIA OR (LINUX AND LIBUNWIND_USES_ARM_EHABI))
+  set(LIBUNWIND_HAS_PTHREAD_LIB NO)
+else()
   check_library_exists(pthread pthread_once "" LIBUNWIND_HAS_PTHREAD_LIB)
 endif()
 
